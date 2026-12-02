@@ -48,6 +48,9 @@ def tool_call_handler(msg):
     elif tool == "plugin_host_status":
         result = host_call("trigger", {"name": "status"}, req_id="s1")
         content = {"ok": True, "host_result": result}
+    elif tool == "plugin_custom_packet":
+        result = host_call("custom_packet", {"kind": "probe", "contents": "hello", "reliable": False}, req_id="p1")
+        content = {"ok": True, "host_result": result}
     else:
         content = {"ok": False, "error": "unknown tool " + str(tool)}
     send({"type": "tool_result", "id": call_id,

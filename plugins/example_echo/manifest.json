@@ -33,6 +33,11 @@
       "name": "plugin_host_status",
       "description": "Call host trigger(status) and return its result (proves host_call works).",
       "inputSchema": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "plugin_custom_packet",
+      "description": "Call host custom_packet and return its result (proves packet path works).",
+      "inputSchema": { "type": "object", "properties": {} }
     }
   ]
 }

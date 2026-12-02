@@ -89,6 +89,11 @@ function resultObj(resp) {
   const stObj = resultObj(st);
   console.log('host_call trigger status ok:', !!(stObj.host_result && stObj.host_result.connected !== undefined));
 
+  // host_call("custom_packet") -> the custom-protocol-packet extension point.
+  const cp = await rpc('tools/call', { name: 'plugin_custom_packet', arguments: {} });
+  const cpObj = resultObj(cp);
+  console.log('host_call custom_packet ok:', !!(cpObj.host_result && cpObj.host_result.ok !== undefined));
+
   const ps = await rpc('tools/call', { name: 'plugins_status', arguments: {} });
   console.log('plugins_status:', textOf(ps));
 
