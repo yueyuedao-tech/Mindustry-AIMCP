@@ -228,11 +228,14 @@ fn main() {
             host.load(&plugin_paths, &plugin_dirs);
             Some(host)
         };
+        let plugin_host = plugins.clone();
         let server = match plugins {
             Some(p) => mcp::McpServer::with_plugins(client, p),
             None => mcp::McpServer::new(client),
         };
         server.run();
+        // stdin closed (MCP host exited): tell plugins to shut down cleanly.
+        if let Some(h) = plugin_host { h.shutdown(); }
     }
 }
 
