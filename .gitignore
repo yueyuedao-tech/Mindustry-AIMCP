@@ -1,6 +1,9 @@
 # Build artifacts
 /target/
 
+# Native extension render output
+/map_out/
+
 # Local IDE / editor
 .vscode/
 .idea/

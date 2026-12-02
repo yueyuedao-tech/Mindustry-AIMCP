@@ -271,10 +271,11 @@ fn building_json(b: &crate::world::WorldBuilding) -> String {
 pub struct McpServer {
     client: Arc<Client>,
     plugins: Option<Arc<crate::plugin::PluginHost>>,
+    native: Option<Arc<crate::ext::NativeHost>>,
 }
 
 impl McpServer {
-    pub fn new(client: Arc<Client>) -> Self { Self { client, plugins: None } }
+    pub fn new(client: Arc<Client>) -> Self { Self { client, plugins: None, native: None } }
 
     pub fn with_plugins(client: Arc<Client>, plugins: Arc<crate::plugin::PluginHost>) -> Self {
         // Let plugins invoke built-in tools via host_call("trigger", {"name": ...}).
@@ -283,16 +284,33 @@ impl McpServer {
         plugins.set_trigger(Arc::new(move |name, params| {
             BuiltinDispatch { client: c.clone() }.call(name, params)
         }));
-        Self { client, plugins: Some(plugins) }
+        Self { client, plugins: Some(plugins), native: None }
+    }
+
+    pub fn with_native(client: Arc<Client>, native: Arc<crate::ext::NativeHost>) -> Self {
+        Self { client, plugins: None, native: Some(native) }
+    }
+
+    pub fn attach_plugins(&mut self, plugins: Arc<crate::plugin::PluginHost>) {
+        let c = self.client.clone();
+        plugins.set_trigger(Arc::new(move |name, params| {
+            BuiltinDispatch { client: c.clone() }.call(name, params)
+        }));
+        self.plugins = Some(plugins);
+    }
+
+    pub fn attach_native(&mut self, native: Arc<crate::ext::NativeHost>) {
+        self.native = Some(native);
     }
 
     /// Build the tools/list JSON, merging built-in tools with plugin tools.
     fn tools_json(&self) -> String {
         let builtin = tools_list();
-        let extras = match &self.plugins {
+        let mut extras = match &self.plugins {
             Some(p) => p.tool_descriptors(),
             None => vec![],
         };
+        if let Some(n) = &self.native { extras.extend(n.tool_descriptors()); }
         if extras.is_empty() { return builtin.to_string(); }
         let mut tools: Vec<String> = vec![];
         // builtin is a JSON array string; strip [ and ].
@@ -312,11 +330,15 @@ impl McpServer {
 
     fn call_tool(&self, name: &str, args: &Json) -> String {
         if name == "plugins_status" {
-            let list = self.plugins.as_ref().map(|p| p.list_info()).unwrap_or_default();
+            let mut list = self.plugins.as_ref().map(|p| p.list_info()).unwrap_or_default();
+            if let Some(n) = &self.native { list.extend(n.list_info().iter().cloned()); }
             let items: Vec<String> = list.iter().map(|s| jstr(s)).collect();
             return format!(r#"{{"plugins":[{}]}}"#, items.join(","));
         }
-        // Plugin tools take priority if a plugin registered the name.
+        // Native / plugin tools take priority over built-ins.
+        if let Some(n) = &self.native {
+            if let Some(result) = n.call(name, args) { return result; }
+        }
         if let Some(p) = &self.plugins {
             if let Some(result) = p.call(name, args) { return result; }
         }

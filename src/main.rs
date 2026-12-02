@@ -17,6 +17,9 @@ mod mcp;
 mod packet_ids;
 mod protocol;
 mod plugin;
+mod ext;
+mod png;
+mod map_render;
 
 use client::{Client, Config};
 use std::env;
@@ -228,13 +231,19 @@ fn main() {
             host.load(&plugin_paths, &plugin_dirs);
             Some(host)
         };
+        // Native Rust extensions: the map renderer is always available. It
+        // reads world state in-process (no Python, no NDJSON round-trip).
+        let mut native = ext::NativeHost::new(client.clone());
+        native.register(Arc::new(map_render::MapRenderer::new()));
+        let native = Arc::new(native);
+        native.start_timer();
+
         let plugin_host = plugins.clone();
-        let server = match plugins {
-            Some(p) => mcp::McpServer::with_plugins(client, p),
-            None => mcp::McpServer::new(client),
-        };
+        let mut server = mcp::McpServer::new(client);
+        server.attach_native(native);
+        if let Some(p) = plugins { server.attach_plugins(p); }
         server.run();
-        // stdin closed (MCP host exited): tell plugins to shut down cleanly.
+        // stdin closed (MCP host exited): tell external plugins to shut down cleanly.
         if let Some(h) = plugin_host { h.shutdown(); }
     }
 }

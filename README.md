@@ -17,6 +17,7 @@
 - [构建与运行](#构建与运行)
 - [MCP 接入配置](#mcp-接入配置)
 - [插件模式（外部进程扩展）](#插件模式外部进程扩展)
+- [原生 Rust 扩展与地图渲染](#原生-rust-扩展与地图渲染)
 - [MCP 工具清单（41 个）](#mcp-工具清单41-个)
 - [端到端验证](#端到端验证)
 - [故障排查：卡世界加载](#故障排查卡世界加载)
@@ -175,6 +176,20 @@ MD_DUMP_CONNECT=1 ./target/release/mindustry-mcp --config config.json
 新工具会自动出现在 `tools/list`（带 `_meta.plugin:true`），AI 可像内建工具一样调用。插件通过 `host_call` 回调主机能力（`send_chat`、`custom_packet`、`trigger` 等）。
 
 **完整协议、报文字段、加载方式与示例见 [PLUGIN_PROTOCOL.md](PLUGIN_PROTOCOL.md)；可运行示例见 [plugins/example_echo](plugins/example_echo/)。**
+
+---
+
+## 原生 Rust 扩展与地图渲染
+
+除外部进程插件外，项目支持**进程内原生 Rust 扩展**（零依赖、直接用 Rust 实现、可访问完整世界状态）。默认内置 **map_renderer**：每 120 秒（可配置）抓取整张地图，生成 **400×400 PNG**，区分地板颜色/细微差异、标出资源矿点、建筑（按队伍着色）和玩家，超采样后压缩（纯 Rust 手写 PNG 编码器）。
+
+```bash
+# 连接到服务器后，扩展自动定时渲染到 map_out/map_latest.png
+./target/release/mindustry-mcp --config config.json
+# 也可通过 MCP 工具 map_render_now 立即渲染、map_set_interval 改间隔
+```
+
+详见 [EXTENSIONS.md](EXTENSIONS.md)（含如何编写自己的 Rust 扩展）。
 
 ---
 
