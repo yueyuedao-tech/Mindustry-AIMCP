@@ -59,7 +59,7 @@ fn tool_result(text: &str, is_error: bool, modern: bool) -> String {
 
 /// Minimal JSON value parser sufficient for MCP requests (no dependencies).
 #[derive(Debug, Clone)]
-enum Json {
+pub(crate) enum Json {
     Null,
     Bool(bool),
     Num(f64),
@@ -69,22 +69,40 @@ enum Json {
 }
 
 impl Json {
-    fn get(&self, key: &str) -> Option<&Json> {
+    pub(crate) fn get(&self, key: &str) -> Option<&Json> {
         if let Json::Obj(items) = self {
             items.iter().find(|(k, _)| k == key).map(|(_, v)| v)
         } else { None }
     }
-    fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         if let Json::Str(s) = self { Some(s) } else { None }
     }
-    fn as_bool(&self) -> Option<bool> {
+    pub(crate) fn as_bool(&self) -> Option<bool> {
         if let Json::Bool(b) = self { Some(*b) } else { None }
     }
-    fn as_f64(&self) -> Option<f64> {
+    pub(crate) fn as_f64(&self) -> Option<f64> {
         if let Json::Num(n) = self { Some(*n) } else { None }
     }
-    fn as_obj(&self) -> Option<&Vec<(String, Json)>> {
+    pub(crate) fn as_obj(&self) -> Option<&Vec<(String, Json)>> {
         if let Json::Obj(o) = self { Some(o) } else { None }
+    }
+    pub(crate) fn as_arr(&self) -> Option<&Vec<Json>> {
+        if let Json::Arr(a) = self { Some(a) } else { None }
+    }
+    /// Serialize a Json value back to compact JSON text.
+    pub(crate) fn to_text(&self) -> String {
+        match self {
+            Json::Null => "null".into(),
+            Json::Bool(b) => b.to_string(),
+            Json::Num(n) => format!("{}", if n.fract() == 0.0 { *n as i64 as f64 } else { *n }),
+            Json::Str(s) => jstr(s),
+            Json::Arr(a) => format!("[{}]", a.iter().map(|v| v.to_text()).collect::<Vec<_>>().join(",")),
+            Json::Obj(o) => format!("{{{}}}", o.iter().map(|(k, v)| format!("{}:{}", jstr(k), v.to_text())).collect::<Vec<_>>().join(",")),
+        }
+    }
+    /// Build a string-keyed object from pairs.
+    pub(crate) fn obj(items: Vec<(&str, Json)>) -> Json {
+        Json::Obj(items.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
     }
 }
 
@@ -195,13 +213,13 @@ fn utf8_len(b: u8) -> usize {
     if b < 0x80 { 1 } else if b < 0xE0 { 2 } else if b < 0xF0 { 3 } else { 4 }
 }
 
-fn parse(s: &str) -> Result<Json, String> {
+pub(crate) fn parse(s: &str) -> Result<Json, String> {
     let mut p = Parser::new(s);
     let v = p.value()?;
     Ok(v)
 }
 
-fn tools_list() -> &'static str { r#"[{"name":"connect","description":"Connect headless client to a server.","inputSchema":{"type":"object","properties":{"host":{"type":"string"},"port":{"type":"integer"},"name":{"type":"string"}}}},{"name":"disconnect","description":"Disconnect.","inputSchema":{"type":"object","properties":{}}},{"name":"status","description":"Connection status + world info.","inputSchema":{"type":"object","properties":{}}},{"name":"chat","description":"Send chat message.","inputSchema":{"type":"object","properties":{"message":{"type":"string"}},"required":["message"]}},{"name":"move","description":"Set player/unit target position.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"]}},{"name":"shoot","description":"Toggle shooting + aim.","inputSchema":{"type":"object","properties":{"enabled":{"type":"boolean"},"x":{"type":"number"},"y":{"type":"number"}},"required":["enabled"]}},{"name":"build","description":"Queue one build plan.","inputSchema":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"rotation":{"type":"integer"},"block_id":{"type":"integer"},"config":{"type":"integer"}},"required":["x","y","block_id"]}},{"name":"custom_packet","description":"Send plugin custom packet.","inputSchema":{"type":"object","properties":{"kind":{"type":"string"},"contents":{"type":"string"},"reliable":{"type":"boolean"}},"required":["kind","contents"]}},{"name":"ping","description":"Measure latency.","inputSchema":{"type":"object","properties":{}}},{"name":"get_messages","description":"Recent chat messages.","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"}}}},{"name":"get_events","description":"Drain events.","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"}}}},{"name":"wait_event","description":"Wait for an event.","inputSchema":{"type":"object","properties":{"kind":{"type":"string"},"timeout":{"type":"number"}},"required":["kind"]}},{"name":"list_packets","description":"List packet ids.","inputSchema":{"type":"object","properties":{"filter":{"type":"string"}}}},{"name":"describe_packet","description":"Look up packet by name.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},{"name":"get_world","description":"World metadata (size, counts).","inputSchema":{"type":"object","properties":{}}},{"name":"get_buildings","description":"List buildings incl. items. Optional block_id, block_name, with_items, limit.","inputSchema":{"type":"object","properties":{"block_id":{"type":"integer"},"block_name":{"type":"string"},"with_items":{"type":"boolean"},"limit":{"type":"integer"}}}},{"name":"get_building","description":"One building by pos or x,y.","inputSchema":{"type":"object","properties":{"pos":{"type":"integer"},"x":{"type":"integer"},"y":{"type":"integer"}}}},{"name":"get_units","description":"List units (team/type/radius filters), incl. carried item.","inputSchema":{"type":"object","properties":{"team":{"type":"integer"},"type_id":{"type":"integer"},"x":{"type":"number"},"y":{"type":"number"},"radius":{"type":"number"},"limit":{"type":"integer"}}}},{"name":"get_players","description":"List connected players (name, team, position, possessed unit id).","inputSchema":{"type":"object","properties":{"team":{"type":"integer"},"limit":{"type":"integer"}}}},{"name":"get_unit","description":"One unit by id.","inputSchema":{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}},{"name":"query_block","description":"Fresh BlockSnapshot for a pos: items/state.","inputSchema":{"type":"object","properties":{"pos":{"type":"integer"},"x":{"type":"integer"},"y":{"type":"integer"},"timeout":{"type":"number"}}}},{"name":"request_item","description":"Take items from building into your unit.","inputSchema":{"type":"object","properties":{"pos":{"type":"integer"},"item_id":{"type":"integer"},"item_name":{"type":"string"},"amount":{"type":"integer"}},"required":["pos","amount"]}},{"name":"take_items","description":"Transfer items from building into unit id.","inputSchema":{"type":"object","properties":{"pos":{"type":"integer"},"item_id":{"type":"integer"},"item_name":{"type":"string"},"amount":{"type":"integer"},"to_unit":{"type":"integer"}},"required":["pos","amount","to_unit"]}},{"name":"transfer_item_to_unit","description":"Place carried item onto entity at coords.","inputSchema":{"type":"object","properties":{"item_id":{"type":"integer"},"item_name":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"entity_id":{"type":"integer"}},"required":["x","y","entity_id"]}},{"name":"drop_item","description":"Drop carried item at angle (radians).","inputSchema":{"type":"object","properties":{"angle":{"type":"number"}},"required":["angle"]}},{"name":"possess_unit","description":"Possess/attach to unit by id.","inputSchema":{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}},{"name":"release_unit","description":"Release possessed unit.","inputSchema":{"type":"object","properties":{}}},{"name":"select_building","description":"Select building for control.","inputSchema":{"type":"object","properties":{"unit_id":{"type":"integer"},"build_pos":{"type":"integer"}},"required":["build_pos"]}},{"name":"command_units","description":"Command units: move/attack pos/unit/build target.","inputSchema":{"type":"object","properties":{"ids":{"type":"array","items":{"type":"integer"}},"x":{"type":"number"},"y":{"type":"number"},"unit_target":{"type":"integer"},"build_target":{"type":"integer"},"queue":{"type":"boolean"},"final":{"type":"boolean"}},"required":["ids"]}},{"name":"set_unit_command","description":"Set unit command mode (0-9).","inputSchema":{"type":"object","properties":{"ids":{"type":"array","items":{"type":"integer"}},"command":{"type":"integer"}},"required":["ids","command"]}},{"name":"mine_units","description":"Order units to autonomously mine ore (UnitCommand mine). Optional x/y ore target; empty ids = your own team units.","inputSchema":{"type":"object","properties":{"ids":{"type":"array","items":{"type":"integer"}},"x":{"type":"number"},"y":{"type":"number"}}}},{"name":"set_unit_stance","description":"Set unit stance (0-7).","inputSchema":{"type":"object","properties":{"ids":{"type":"array","items":{"type":"integer"}},"stance":{"type":"integer"},"enable":{"type":"boolean"}},"required":["ids","stance"]}},{"name":"pickup_building","description":"Pick up building with payload unit.","inputSchema":{"type":"object","properties":{"pos":{"type":"integer"}},"required":["pos"]}},{"name":"pickup_unit","description":"Pick up unit with payload unit.","inputSchema":{"type":"object","properties":{"unit_id":{"type":"integer"}},"required":["unit_id"]}},{"name":"drop_payload","description":"Drop carried payload at coords.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"]}},{"name":"remove_queue_block","description":"Remove a block from build queue.","inputSchema":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"breaking":{"type":"boolean"}},"required":["x","y"]}},{"name":"configure_building","description":"Configure building (sorter etc). value={type:0-20,...}.","inputSchema":{"type":"object","properties":{"pos":{"type":"integer"},"value":{"type":"object"}},"required":["pos","value"]}},{"name":"set_camera","description":"Set camera position.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"]}},{"name":"list_items","description":"List all item ids/names.","inputSchema":{"type":"object","properties":{}}},{"name":"list_blocks","description":"List block ids/names (filter).","inputSchema":{"type":"object","properties":{"filter":{"type":"string"}}}}]"#}
+fn tools_list() -> &'static str { r#"[{"name":"connect","description":"Connect headless client to a server.","inputSchema":{"type":"object","properties":{"host":{"type":"string"},"port":{"type":"integer"},"name":{"type":"string"}}}},{"name":"disconnect","description":"Disconnect.","inputSchema":{"type":"object","properties":{}}},{"name":"status","description":"Connection status + world info.","inputSchema":{"type":"object","properties":{}}},{"name":"chat","description":"Send chat message.","inputSchema":{"type":"object","properties":{"message":{"type":"string"}},"required":["message"]}},{"name":"move","description":"Set player/unit target position.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"]}},{"name":"shoot","description":"Toggle shooting + aim.","inputSchema":{"type":"object","properties":{"enabled":{"type":"boolean"},"x":{"type":"number"},"y":{"type":"number"}},"required":["enabled"]}},{"name":"build","description":"Queue one build plan.","inputSchema":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"rotation":{"type":"integer"},"block_id":{"type":"integer"},"config":{"type":"integer"}},"required":["x","y","block_id"]}},{"name":"custom_packet","description":"Send plugin custom packet.","inputSchema":{"type":"object","properties":{"kind":{"type":"string"},"contents":{"type":"string"},"reliable":{"type":"boolean"}},"required":["kind","contents"]}},{"name":"ping","description":"Measure latency.","inputSchema":{"type":"object","properties":{}}},{"name":"get_messages","description":"Recent chat messages.","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"}}}},{"name":"get_events","description":"Drain events.","inputSchema":{"type":"object","properties":{"limit":{"type":"integer"}}}},{"name":"wait_event","description":"Wait for an event.","inputSchema":{"type":"object","properties":{"kind":{"type":"string"},"timeout":{"type":"number"}},"required":["kind"]}},{"name":"list_packets","description":"List packet ids.","inputSchema":{"type":"object","properties":{"filter":{"type":"string"}}}},{"name":"describe_packet","description":"Look up packet by name.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},{"name":"get_world","description":"World metadata (size, counts).","inputSchema":{"type":"object","properties":{}}},{"name":"get_buildings","description":"List buildings incl. items. Optional block_id, block_name, with_items, limit.","inputSchema":{"type":"object","properties":{"block_id":{"type":"integer"},"block_name":{"type":"string"},"with_items":{"type":"boolean"},"limit":{"type":"integer"}}}},{"name":"get_building","description":"One building by pos or x,y.","inputSchema":{"type":"object","properties":{"pos":{"type":"integer"},"x":{"type":"integer"},"y":{"type":"integer"}}}},{"name":"get_units","description":"List units (team/type/radius filters), incl. carried item.","inputSchema":{"type":"object","properties":{"team":{"type":"integer"},"type_id":{"type":"integer"},"x":{"type":"number"},"y":{"type":"number"},"radius":{"type":"number"},"limit":{"type":"integer"}}}},{"name":"get_players","description":"List connected players (name, team, position, possessed unit id).","inputSchema":{"type":"object","properties":{"team":{"type":"integer"},"limit":{"type":"integer"}}}},{"name":"get_unit","description":"One unit by id.","inputSchema":{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}},{"name":"query_block","description":"Fresh BlockSnapshot for a pos: items/state.","inputSchema":{"type":"object","properties":{"pos":{"type":"integer"},"x":{"type":"integer"},"y":{"type":"integer"},"timeout":{"type":"number"}}}},{"name":"request_item","description":"Take items from building into your unit.","inputSchema":{"type":"object","properties":{"pos":{"type":"integer"},"item_id":{"type":"integer"},"item_name":{"type":"string"},"amount":{"type":"integer"}},"required":["pos","amount"]}},{"name":"take_items","description":"Transfer items from building into unit id.","inputSchema":{"type":"object","properties":{"pos":{"type":"integer"},"item_id":{"type":"integer"},"item_name":{"type":"string"},"amount":{"type":"integer"},"to_unit":{"type":"integer"}},"required":["pos","amount","to_unit"]}},{"name":"transfer_item_to_unit","description":"Place carried item onto entity at coords.","inputSchema":{"type":"object","properties":{"item_id":{"type":"integer"},"item_name":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"entity_id":{"type":"integer"}},"required":["x","y","entity_id"]}},{"name":"drop_item","description":"Drop carried item at angle (radians).","inputSchema":{"type":"object","properties":{"angle":{"type":"number"}},"required":["angle"]}},{"name":"possess_unit","description":"Possess/attach to unit by id.","inputSchema":{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}},{"name":"release_unit","description":"Release possessed unit.","inputSchema":{"type":"object","properties":{}}},{"name":"select_building","description":"Select building for control.","inputSchema":{"type":"object","properties":{"unit_id":{"type":"integer"},"build_pos":{"type":"integer"}},"required":["build_pos"]}},{"name":"command_units","description":"Command units: move/attack pos/unit/build target.","inputSchema":{"type":"object","properties":{"ids":{"type":"array","items":{"type":"integer"}},"x":{"type":"number"},"y":{"type":"number"},"unit_target":{"type":"integer"},"build_target":{"type":"integer"},"queue":{"type":"boolean"},"final":{"type":"boolean"}},"required":["ids"]}},{"name":"set_unit_command","description":"Set unit command mode (0-9).","inputSchema":{"type":"object","properties":{"ids":{"type":"array","items":{"type":"integer"}},"command":{"type":"integer"}},"required":["ids","command"]}},{"name":"mine_units","description":"Order units to autonomously mine ore (UnitCommand mine). Optional x/y ore target; empty ids = your own team units.","inputSchema":{"type":"object","properties":{"ids":{"type":"array","items":{"type":"integer"}},"x":{"type":"number"},"y":{"type":"number"}}}},{"name":"set_unit_stance","description":"Set unit stance (0-7).","inputSchema":{"type":"object","properties":{"ids":{"type":"array","items":{"type":"integer"}},"stance":{"type":"integer"},"enable":{"type":"boolean"}},"required":["ids","stance"]}},{"name":"pickup_building","description":"Pick up building with payload unit.","inputSchema":{"type":"object","properties":{"pos":{"type":"integer"}},"required":["pos"]}},{"name":"pickup_unit","description":"Pick up unit with payload unit.","inputSchema":{"type":"object","properties":{"unit_id":{"type":"integer"}},"required":["unit_id"]}},{"name":"drop_payload","description":"Drop carried payload at coords.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"]}},{"name":"remove_queue_block","description":"Remove a block from build queue.","inputSchema":{"type":"object","properties":{"x":{"type":"integer"},"y":{"type":"integer"},"breaking":{"type":"boolean"}},"required":["x","y"]}},{"name":"configure_building","description":"Configure building (sorter etc). value={type:0-20,...}.","inputSchema":{"type":"object","properties":{"pos":{"type":"integer"},"value":{"type":"object"}},"required":["pos","value"]}},{"name":"set_camera","description":"Set camera position.","inputSchema":{"type":"object","properties":{"x":{"type":"number"},"y":{"type":"number"}},"required":["x","y"]}},{"name":"list_items","description":"List all item ids/names.","inputSchema":{"type":"object","properties":{}}},{"name":"list_blocks","description":"List block ids/names (filter).","inputSchema":{"type":"object","properties":{"filter":{"type":"string"}}}},{"name":"plugins_status","description":"List loaded external plugins and their alive state.","inputSchema":{"type":"object","properties":{}}}]"#}
 
 fn arg<'a>(args: &'a Json, key: &str) -> Option<&'a Json> { args.get(key) }
 fn arg_str<'a>(args: &'a Json, key: &str) -> Option<&'a str> { args.get(key).and_then(|v| v.as_str()) }
@@ -252,12 +270,67 @@ fn building_json(b: &crate::world::WorldBuilding) -> String {
 
 pub struct McpServer {
     client: Arc<Client>,
+    plugins: Option<Arc<crate::plugin::PluginHost>>,
 }
 
 impl McpServer {
-    pub fn new(client: Arc<Client>) -> Self { Self { client } }
+    pub fn new(client: Arc<Client>) -> Self { Self { client, plugins: None } }
+
+    pub fn with_plugins(client: Arc<Client>, plugins: Arc<crate::plugin::PluginHost>) -> Self {
+        // Let plugins invoke built-in tools via host_call("trigger", {"name": ...}).
+        // Dispatch is built-in only, so a plugin cannot recursively call itself.
+        let c = client.clone();
+        plugins.set_trigger(Arc::new(move |name, params| {
+            BuiltinDispatch { client: c.clone() }.call(name, params)
+        }));
+        Self { client, plugins: Some(plugins) }
+    }
+
+    /// Build the tools/list JSON, merging built-in tools with plugin tools.
+    fn tools_json(&self) -> String {
+        let builtin = tools_list();
+        let extras = match &self.plugins {
+            Some(p) => p.tool_descriptors(),
+            None => vec![],
+        };
+        if extras.is_empty() { return builtin.to_string(); }
+        let mut tools: Vec<String> = vec![];
+        // builtin is a JSON array string; strip [ and ].
+        let b = builtin.trim();
+        if b.len() >= 2 {
+            let inner = &b[1..b.len() - 1];
+            if !inner.trim().is_empty() { tools.push(inner.to_string()); }
+        }
+        for (name, desc, schema) in extras {
+            tools.push(format!(
+                r#"{{"name":{},"description":{},"inputSchema":{},"_meta":{{"plugin":true}}}}"#,
+                jstr(&name), jstr(&desc), schema
+            ));
+        }
+        format!("[{}]", tools.join(","))
+    }
 
     fn call_tool(&self, name: &str, args: &Json) -> String {
+        if name == "plugins_status" {
+            let list = self.plugins.as_ref().map(|p| p.list_info()).unwrap_or_default();
+            let items: Vec<String> = list.iter().map(|s| jstr(s)).collect();
+            return format!(r#"{{"plugins":[{}]}}"#, items.join(","));
+        }
+        // Plugin tools take priority if a plugin registered the name.
+        if let Some(p) = &self.plugins {
+            if let Some(result) = p.call(name, args) { return result; }
+        }
+        BuiltinDispatch { client: self.client.clone() }.call(name, args)
+    }
+}
+
+/// Built-in tool dispatch, shared by direct MCP calls and plugin triggers.
+struct BuiltinDispatch {
+    client: Arc<Client>,
+}
+
+impl BuiltinDispatch {
+    fn call(&self, name: &str, args: &Json) -> String {
         match name {
             "connect" => {
                 if let Some(host) = arg_str(args, "host") {
@@ -550,7 +623,9 @@ impl McpServer {
             _ => format!(r#"{{{{"error":{}}}}}"#, jstr(&format!("unknown tool: {}", name))),
         }
     }
+}
 
+impl McpServer {
     pub fn handle(&self, line: &str) -> Option<String> {
         let msg = match parse(line) {
             Ok(v) => v,
@@ -597,7 +672,7 @@ impl McpServer {
             "notifications/initialized" => return None,
             "ping" => ok(&id, "{}"),
             "tools/list" => ok(&id, &format!(r#"{{{}"tools":{}}}"#,
-                if modern { r#""resultType":"complete","# } else { "" }, tools_list())),
+                if modern { r#""resultType":"complete","# } else { "" }, self.tools_json())),
             "tools/call" => {
                 let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or(Json::Obj(vec![]));

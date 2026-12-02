@@ -1,0 +1,38 @@
+{
+  "id": "example_echo",
+  "name": "Example Echo Plugin",
+  "version": "1.0.1",
+  "description": "Demonstrates tool registration, event hooks, host_call and trigger.",
+  "command": "python",
+  "args": ["plugin.py"],
+  "events": ["chat", "connected", "disconnected", "world_loaded", "move"],
+  "tools": [
+    {
+      "name": "plugin_echo",
+      "description": "Echo back the given text (example plugin tool).",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "text": { "type": "string" } },
+        "required": ["text"]
+      }
+    },
+    {
+      "name": "plugin_chat_greet",
+      "description": "Send a greeting to game chat via the host.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "who": { "type": "string" } }
+      }
+    },
+    {
+      "name": "plugin_seen_events",
+      "description": "Return the events this plugin has received (proves event hooks work).",
+      "inputSchema": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "plugin_host_status",
+      "description": "Call host trigger(status) and return its result (proves host_call works).",
+      "inputSchema": { "type": "object", "properties": {} }
+    }
+  ]
+}

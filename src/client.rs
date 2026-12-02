@@ -6,7 +6,11 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::sync::mpsc::Sender;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// A plugin event sink: plugin id + channel used to deliver events.
+pub type EventSink = (String, Sender<Event>);
 
 fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64
@@ -145,6 +149,8 @@ pub struct Client {
     connection_id: Arc<AtomicI32>,
     handshake_done: Arc<AtomicBool>,
     events: Arc<Mutex<Vec<Event>>>,
+    /// Additional event sinks registered by plugins (id + channel).
+    event_sinks: Arc<Mutex<Vec<EventSink>>>,
     messages: Arc<Mutex<Vec<String>>>,
     position: Arc<Mutex<(f32, f32)>>,
     pointer: Arc<Mutex<(f32, f32)>>,
@@ -171,6 +177,7 @@ impl Client {
             connection_id: Arc::new(AtomicI32::new(-1)),
             handshake_done: Arc::new(AtomicBool::new(false)),
             events: Arc::new(Mutex::new(Vec::new())),
+            event_sinks: Arc::new(Mutex::new(Vec::new())),
             messages: Arc::new(Mutex::new(Vec::new())),
             position: Arc::new(Mutex::new((0.0, 0.0))),
             pointer: Arc::new(Mutex::new((0.0, 0.0))),
@@ -222,11 +229,35 @@ impl Client {
             pos.0, pos.1)
     }
 
+    /// Register a plugin event sink. Returns false if the id already exists.
+    pub fn add_event_sink(&self, id: String, tx: Sender<Event>) -> bool {
+        let mut sinks = self.event_sinks.lock().unwrap();
+        if sinks.iter().any(|(pid, _)| *pid == id) { return false; }
+        sinks.push((id, tx));
+        true
+    }
+
+    /// Remove a plugin event sink by id.
+    pub fn remove_event_sink(&self, id: &str) {
+        self.event_sinks.lock().unwrap().retain(|(pid, _)| pid != id);
+    }
+
     pub fn emit(&self, kind: &str, data: impl Into<String>) {
         let ev = Event::new(kind, data);
+        // Fan out to plugin sinks first (non-blocking, never consume the main queue).
+        Self::fanout(&self.event_sinks, &ev);
         let mut q = self.events.lock().unwrap();
         q.push(ev);
         if q.len() > 4000 { q.remove(0); }
+    }
+
+    /// Deliver an event copy to all registered plugin sinks without blocking.
+    fn fanout(sinks: &Arc<Mutex<Vec<EventSink>>>, ev: &Event) {
+        let snapshot = sinks.lock().unwrap().clone();
+        for (_, tx) in snapshot {
+            // Unbounded channel: send() never blocks. Ignore errors (plugin gone).
+            let _ = tx.send(ev.clone());
+        }
     }
 
     pub fn drain_events(&self, limit: usize) -> Vec<Event> {
@@ -323,7 +354,7 @@ impl Client {
         ClientArcs {
             connected: self.connected.clone(), stop: self.stop.clone(),
             connection_id: self.connection_id.clone(), handshake_done: self.handshake_done.clone(),
-            events: self.events.clone(), messages: self.messages.clone(),
+            events: self.events.clone(), event_sinks: self.event_sinks.clone(), messages: self.messages.clone(),
             position: self.position.clone(), pointer: self.pointer.clone(),
             shooting: self.shooting.clone(), boosting: self.boosting.clone(),
             kick_reason: self.kick_reason.clone(), latency_ms: self.latency_ms.clone(),
@@ -936,6 +967,8 @@ struct ClientArcs {
     connection_id: Arc<AtomicI32>,
     handshake_done: Arc<AtomicBool>,
     events: Arc<Mutex<Vec<Event>>>,
+    /// Additional event sinks registered by plugins (id + channel).
+    event_sinks: Arc<Mutex<Vec<EventSink>>>,
     messages: Arc<Mutex<Vec<String>>>,
     position: Arc<Mutex<(f32, f32)>>,
     pointer: Arc<Mutex<(f32, f32)>>,
@@ -964,6 +997,7 @@ struct StreamBuilder {
 impl ClientArcs {
     fn emit(&self, kind: &str, data: impl Into<String>) {
         let ev = Event::new(kind, data);
+        Client::fanout(&self.event_sinks, &ev);
         let mut q = self.events.lock().unwrap();
         q.push(ev);
         if q.len() > 4000 { q.remove(0); }

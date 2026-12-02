@@ -16,7 +16,8 @@
 - [原理](#原理依据官方-build-160-源码)
 - [构建与运行](#构建与运行)
 - [MCP 接入配置](#mcp-接入配置)
-- [MCP 工具清单（40 个）](#mcp-工具清单40-个)
+- [插件模式（外部进程扩展）](#插件模式外部进程扩展)
+- [MCP 工具清单（41 个）](#mcp-工具清单41-个)
 - [端到端验证](#端到端验证)
 - [故障排查：卡世界加载](#故障排查卡世界加载)
 - [协议修正记录](#协议修正记录已用-build160-jar-反编译验证)
@@ -157,7 +158,27 @@ MD_DUMP_CONNECT=1 ./target/release/mindustry-mcp --config config.json
 
 ---
 
-## MCP 工具清单（40 个）
+## 插件模式（外部进程扩展）
+
+主程序保持**纯 Rust、零依赖**；插件是**独立进程/脚本**（任何语言），通过 stdio 上的 NDJSON 与主程序通信。插件可以：注册新 MCP 工具、订阅事件钩子、发送自定义协议包、触发内建工具（bot/自动化逻辑）。
+
+### 快速开始
+
+```bash
+# 用示例插件启动（example_echo 注册了 plugin_echo / plugin_chat_greet 两个工具，
+# 并订阅 chat/connected 事件）
+./target/release/mindustry-mcp --plugin-dir ./plugins --config config.json
+```
+
+也可在 `config.json` 里写 `"plugins":["./plugins/example_echo/manifest.json"]` 或 `"plugin_dir":"./plugins"`，或用 `--plugin <path>` 单独指定；`--no-plugins` 关闭全部插件。
+
+新工具会自动出现在 `tools/list`（带 `_meta.plugin:true`），AI 可像内建工具一样调用。插件通过 `host_call` 回调主机能力（`send_chat`、`custom_packet`、`trigger` 等）。
+
+**完整协议、报文字段、加载方式与示例见 [PLUGIN_PROTOCOL.md](PLUGIN_PROTOCOL.md)；可运行示例见 [plugins/example_echo](plugins/example_echo/)。**
+
+---
+
+## MCP 工具清单（41 个）
 
 > 标注 `*` 为必填参数。所有工具返回 `content: [{type:"text", text:"<JSON>"}]`。
 
@@ -230,6 +251,12 @@ MD_DUMP_CONNECT=1 ./target/release/mindustry-mcp --config config.json
 | `describe_packet` | **\*name** | 按名称查询包详情 |
 | `list_items` | — | 列出物品 ID/名称 |
 | `list_blocks` | filter | 列出方块 ID/名称 |
+
+### 插件（1）
+
+| 工具 | 参数 | 说明 |
+|---|---|---|
+| `plugins_status` | — | 列出已加载外部插件及存活状态（插件注册的工具会额外出现在 `tools/list`，带 `_meta.plugin:true`） |
 
 ---
 

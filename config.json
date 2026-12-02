@@ -9,5 +9,7 @@
   "version_type": "official",
   "color": -1,
   "mobile": false,
-  "mods": []
+  "mods": [],
+  "plugins": [],
+  "plugin_dir": ""
 }

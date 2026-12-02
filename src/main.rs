@@ -16,6 +16,7 @@ mod world;
 mod mcp;
 mod packet_ids;
 mod protocol;
+mod plugin;
 
 use client::{Client, Config};
 use std::env;
@@ -34,6 +35,9 @@ fn main() {
     let mut usid_cli: Option<String> = None;
     let mut bot_mode = false;
     let mut chat: Vec<String> = vec![];
+    let mut plugin_paths: Vec<String> = vec![];
+    let mut plugin_dirs: Vec<String> = vec![];
+    let mut no_plugins = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -46,8 +50,12 @@ fn main() {
             "--usid" if i + 1 < args.len() => { usid_cli = Some(args[i + 1].clone()); i += 2; }
             "--bot" => { bot_mode = true; i += 1; }
             "--chat" if i + 1 < args.len() => { chat.push(args[i + 1].clone()); i += 2; }
+            "--plugin" if i + 1 < args.len() => { plugin_paths.push(args[i + 1].clone()); i += 2; }
+            "--plugin-dir" if i + 1 < args.len() => { plugin_dirs.push(args[i + 1].clone()); i += 2; }
+            "--no-plugins" => { no_plugins = true; i += 1; }
             "--help" => {
                 println!("Usage: mindustry-mcp [--host H] [--port P] [--name N] [--uuid U] [--usid S] [--config F] [--bot] [--chat MSG]");
+                println!("       [--plugin PATH] [--plugin-dir DIR] [--no-plugins]");
                 return;
             }
             _ => { i += 1; }
@@ -82,6 +90,13 @@ fn main() {
                 if let Ok(v) = protocol_json_get(&text, "color") { color = v.parse().unwrap_or(color); }
                 if let Ok(v) = protocol_json_get_bool(&text, "mobile") { mobile = v; }
                 mods = protocol_json_get_array(&text, "mods");
+                // Plugin config: "plugins" (array of paths/manifests) and
+                // "plugin_dir" (string) / "plugin_dirs" (array of dirs).
+                plugin_paths.extend(protocol_json_get_array(&text, "plugins"));
+                if let Ok(v) = protocol_json_get(&text, "plugin_dir") {
+                    if !v.trim().is_empty() { plugin_dirs.push(v); }
+                }
+                plugin_dirs.extend(protocol_json_get_array(&text, "plugin_dirs"));
             }
             Err(e) => eprintln!("[config] cannot read {}: {}", path, e),
         }
@@ -203,7 +218,20 @@ fn main() {
             if !client.is_connected() { break; }
         }
     } else {
-        let server = mcp::McpServer::new(client);
+        // Load external process plugins (unless disabled) and attach to MCP.
+        let plugins = if no_plugins {
+            None
+        } else if plugin_paths.is_empty() && plugin_dirs.is_empty() {
+            None
+        } else {
+            let host = plugin::PluginHost::new(client.clone());
+            host.load(&plugin_paths, &plugin_dirs);
+            Some(host)
+        };
+        let server = match plugins {
+            Some(p) => mcp::McpServer::with_plugins(client, p),
+            None => mcp::McpServer::new(client),
+        };
         server.run();
     }
 }
