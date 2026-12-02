@@ -1,0 +1,9 @@
+{
+  "interval_seconds": 120,
+  "output_size": 400,
+  "supersample": 2,
+  "png_compress_level": 9,
+  "keep_history": true,
+  "max_history": 12,
+  "output_dir": "out"
+}

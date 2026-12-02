@@ -1,0 +1,30 @@
+{
+  "id": "map_renderer",
+  "name": "Mindustry Map Renderer",
+  "version": "1.0.0",
+  "description": "Periodically renders the whole Mindustry map into a 400x400 PNG (configurable interval), with block overlays and compression.",
+  "command": "python",
+  "args": ["map_renderer.py"],
+  "events": ["world_loaded", "connected"],
+  "tools": [
+    {
+      "name": "map_render_now",
+      "description": "Force a map render right now. Returns output path and stats.",
+      "inputSchema": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "map_status",
+      "description": "Show map renderer status: interval, last render time, output paths.",
+      "inputSchema": { "type": "object", "properties": {} }
+    },
+    {
+      "name": "map_set_interval",
+      "description": "Change the auto-render interval in seconds (min 10).",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "seconds": { "type": "integer" } },
+        "required": ["seconds"]
+      }
+    }
+  ]
+}

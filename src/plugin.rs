@@ -60,6 +60,25 @@ fn json_str(v: &Json, k: &str) -> String {
     v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string()
 }
 
+/// Minimal base64 encoder (zero dependencies).
+fn b64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    let mut i = 0;
+    while i < data.len() {
+        let a = data[i] as u32;
+        let b = if i + 1 < data.len() { data[i + 1] as u32 } else { 0 };
+        let c = if i + 2 < data.len() { data[i + 2] as u32 } else { 0 };
+        let n = (a << 16) | (b << 8) | c;
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        out.push(if i + 1 < data.len() { T[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if i + 2 < data.len() { T[(n & 63) as usize] as char } else { '=' });
+        i += 3;
+    }
+    out
+}
+
 fn tools_from_json(v: Option<&Json>) -> Vec<PluginTool> {
     match v {
         Some(Json::Arr(a)) => a.iter().filter_map(|t| {
@@ -380,6 +399,22 @@ impl PluginHost {
             "shoot" => format!(r#"{{"ok":{}}}"#, c.set_shooting(gb("enabled", false), gf("x", 0.0) as f32, gf("y", 0.0) as f32)),
             "custom_packet" => format!(r#"{{"ok":{}}}"#, c.custom_packet(gs("kind"), gs("contents"), gb("reliable", true))),
             "ping" => match c.ping() { Some(ms) => format!(r#"{{"ok":true,"latency_ms":{}}}"#, ms), None => r#"{"ok":false}"#.into() },
+            // Compact full tile grid: each tile is [floor_lo, floor_hi, block_lo, block_hi].
+            // Base64-encoded, row-major (y * width + x). For map-render plugins.
+            "get_tiles" => {
+                let w = c.world();
+                let mut raw = Vec::with_capacity(w.tiles.len() * 4);
+                for t in &w.tiles {
+                    raw.push((t.floor_id & 0xFF) as u8);
+                    raw.push(((t.floor_id >> 8) & 0xFF) as u8);
+                    raw.push((t.block_id & 0xFF) as u8);
+                    raw.push(((t.block_id >> 8) & 0xFF) as u8);
+                }
+                format!(
+                    r#"{{"ok":true,"width":{},"height":{},"count":{},"encoding":"floor16+block16","data":{}}}"#,
+                    w.width, w.height, w.tiles.len(), jstr(&b64(&raw))
+                )
+            }
             "trigger" => {
                 let name = gs("name");
                 match self.trigger.lock().unwrap().as_ref() {
