@@ -647,25 +647,28 @@ pub fn parse_world_stream(raw: &[u8]) -> Result<WorldStream, CodecError> {
     // writeContentHeader: u8 count, then (u8 type, s count, utf names)*
     parse_content_header_from(&mut r)?;
 
-    // writeMap (flat, self-terminating via width*height)
+    // writeMap (flat, self-terminating via width*height). After this the
+    // terrain, floors, ores and buildings are fully populated. Everything
+    // after it is optional metadata/entities: if the tail is truncated or a
+    // modded server writes a field we don't know, keep the map we already
+    // parsed rather than dropping the whole world (which used to leave the
+    // client stuck at "world not loaded" forever).
     let mut state = parse_map_from(&mut r, wave, player_id)?;
 
-    // writeEntityMapping: s count + (s id, utf name)*
-    let custom_count = r.s()? as i32;
-    for _ in 0..custom_count.max(0).min(1000) {
-        let _id = r.s()?;
-        let _name = r.utf()?;
-    }
-
-    // writeTeamBlocks: i teamCount + per team (i id, i planCount, plans...)
-    skip_team_blocks(&mut r)?;
-
-    // writeWorldEntities: i entityCount + per entity chunk [i32 len][bytes]
-    parse_entities_from(&mut r, &mut state)?;
-
-    // markers + custom chunks: UTF JSON + i32 count + (utf, chunk)...
-    // We ignore the tail; state is already populated.
-    let _ = &r;
+    let _ = (|| -> Result<(), CodecError> {
+        // writeEntityMapping: s count + (s id, utf name)*
+        let custom_count = r.s()? as i32;
+        for _ in 0..custom_count.max(0).min(1000) {
+            let _id = r.s()?;
+            let _name = r.utf()?;
+        }
+        // writeTeamBlocks: i teamCount + per team (i id, i planCount, plans...)
+        skip_team_blocks(&mut r)?;
+        // writeWorldEntities: i entityCount + per entity chunk [i32 len][bytes]
+        parse_entities_from(&mut r, &mut state)?;
+        // markers + custom chunks are ignored.
+        Ok(())
+    })();
 
     Ok(WorldStream { state, rules_json })
 }

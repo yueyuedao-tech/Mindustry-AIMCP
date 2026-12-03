@@ -17,7 +17,6 @@ use crate::ext::{NativeExtension, ToolDesc};
 use crate::mcp::Json;
 use crate::png::encode_png;
 use crate::world::WorldState;
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -39,7 +38,7 @@ impl MapRenderer {
     pub fn new() -> Self {
         // MD_MAP_SIZE (explicit) overrides MD_MAP_PPT (auto, default 6 px/tile).
         let size = std::env::var("MD_MAP_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(0u32);
-        let ppt = std::env::var("MD_MAP_PPT").ok().and_then(|v| v.parse().ok()).unwrap_or(6u32);
+        let ppt = std::env::var("MD_MAP_PPT").ok().and_then(|v| v.parse().ok()).unwrap_or(12u32);
         let out_dir = std::env::var("MD_MAP_OUT").unwrap_or_else(|_| "map_out".into());
         let interval = std::env::var("MD_MAP_INTERVAL").ok().and_then(|v| v.parse().ok()).unwrap_or(120u64);
         Self {
@@ -162,16 +161,10 @@ impl MapRenderer {
         };
         let mut out = vec![0u8; (size * size * 3) as usize];
 
-        // Per-tile base color: floor + subtle texture variation + ore + building.
+        // Per-tile base color: floor + subtle texture variation + ore.
+        // Buildings are drawn as distinct outlined markers AFTER scaling so
+        // they read as structures, not as colored ground.
         let mut tile_rgb = vec![(0u8, 0u8, 0u8); w.tiles.len()];
-        let mut bmap: HashMap<usize, (u8, u8, u8)> = HashMap::new();
-        for b in &w.buildings {
-            let x = crate::world::unpack_x(b.pos) as usize;
-            let y = crate::world::unpack_y(b.pos) as usize;
-            if x < mw && y < mh {
-                bmap.insert(y * mw + x, MapRenderer::team_color(b.team));
-            }
-        }
         for (i, t) in w.tiles.iter().enumerate() {
             let (r, g, b) = MapRenderer::floor_color(t.floor_id);
             // Subtle deterministic variation (±5) gives flat terrain texture.
@@ -185,9 +178,6 @@ impl MapRenderer {
             );
             if let Some(ore) = MapRenderer::ore_color(t.overlay_id) {
                 c = blend(c, ore, 62);
-            }
-            if let Some(tc) = bmap.get(&i) {
-                c = blend(c, *tc, 75);
             }
             tile_rgb[i] = c;
         }
@@ -206,6 +196,18 @@ impl MapRenderer {
                 let p = (((oy + dy) * size + ox + dx) as usize) * 3;
                 out[p] = r; out[p + 1] = g; out[p + 2] = b;
             }
+        }
+
+        // Buildings: distinct outlined squares drawn AFTER scaling. Each is a
+        // filled team-colored diamond with a dark border so individual
+        // structures are clearly visible even when packed together.
+        let bsize = (scale * 0.92).round().max(4.0) as i32; // ~one tile, slightly inset
+        for b in &w.buildings {
+            let bx = crate::world::unpack_x(b.pos) as f32;
+            let by = crate::world::unpack_y(b.pos) as f32;
+            let sx = ox as f32 + (bx + 0.5) * scale;
+            let sy = oy as f32 + (by + 0.5) * scale;
+            building_marker(&mut out, size, sx as i32, sy as i32, bsize, MapRenderer::team_color(b.team));
         }
 
         // Players: LARGE markers drawn AFTER scaling so they stay crisp.
@@ -264,6 +266,29 @@ fn hsv(h: f64, s: f64, v: f64) -> (u8, u8, u8) {
     ((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
 }
 
+/// Draw a building as a crisp filled square with a dark outline and a bright
+/// center highlight, so each structure stands out from the terrain.
+fn building_marker(buf: &mut [u8], size: u32, cx: i32, cy: i32, half: i32, team: (u8, u8, u8)) {
+    let h = (half / 2).max(2);
+    for dy in -h..=h {
+        for dx in -h..=h {
+            let x = cx + dx; let y = cy + dy;
+            if x < 0 || y < 0 || x >= size as i32 || y >= size as i32 { continue; }
+            let edge = dx.abs() == h || dy.abs() == h;
+            let c = if edge {
+                (16, 18, 24) // dark outline
+            } else if dx.abs() <= 1 && dy.abs() <= 1 {
+                (255, 255, 255) // bright core
+            } else {
+                ((team.0 as i32 * 130) / 100, (team.1 as i32 * 130) / 100, (team.2 as i32 * 130) / 100)
+            };
+            let c = (c.0.clamp(0,255) as u8, c.1.clamp(0,255) as u8, c.2.clamp(0,255) as u8);
+            let p = (y as usize * size as usize + x as usize) * 3;
+            buf[p] = c.0; buf[p + 1] = c.1; buf[p + 2] = c.2;
+        }
+    }
+}
+
 /// Draw a large crisp player marker: dark outline ring + team-colored body +
 /// white core, so it is unmistakable even on a big map.
 fn player_marker(buf: &mut [u8], size: u32, cx: i32, cy: i32, r: i32, team: (u8, u8, u8)) {
@@ -304,7 +329,7 @@ impl NativeExtension for MapRenderer {
             ToolDesc::new("map_render_now", "Render a crisp HD map PNG (terrain, ores, buildings, players).", SCHEMA),
             ToolDesc::new("map_set_interval", "Change the auto-render interval in seconds (min 10).", SCHEMA_INT),
             ToolDesc::new("map_set_size", "Set explicit output side in pixels (256-8192); 0 = auto pixels-per-tile.", SCHEMA_SIZE),
-            ToolDesc::new("map_set_ppt", "Set auto-mode pixels per tile (default 6; 500x500 map -> 3000x3000).", SCHEMA_SIZE),
+            ToolDesc::new("map_set_ppt", "Set auto-mode pixels per tile (default 12; 500x500 map -> 6000x6000).", SCHEMA_SIZE),
         ]
     }
 
@@ -331,7 +356,7 @@ impl NativeExtension for MapRenderer {
             }
             "map_set_ppt" => {
                 let ppt = args.get("size").or_else(|| args.get("ppt"))
-                    .and_then(|v| v.as_f64()).unwrap_or(6.0) as u32;
+                    .and_then(|v| v.as_f64()).unwrap_or(12.0) as u32;
                 let ppt = ppt.clamp(1, 32);
                 self.ppt.store(ppt, Ordering::Relaxed);
                 self.size.store(0, Ordering::Relaxed); // switch back to auto
