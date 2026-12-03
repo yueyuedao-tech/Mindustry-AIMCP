@@ -1,122 +1,140 @@
-//! Native map-renderer extension (pure Rust, in-process).
+//! Native map-renderer extension (pure Rust, in-process, zero dependencies).
 //!
-//! Reads `WorldState` directly through the shared `Client` and renders a
-//! 400x400 PNG that shows:
-//!   - terrain floors, each floor id in a distinct color (with subtle shade
-//!     variation so nearby-but-different floors remain distinguishable),
-//!   - ore deposits (tile overlay_id) as bright mineral markers,
-//!   - buildings in a team-tinted color,
-//!   - players as high-contrast markers.
+//! Reads `WorldState` directly through the shared `Client` and renders a crisp
+//! high-resolution PNG showing:
+//!   - realistic terrain colors keyed by the server's floor block NAME,
+//!   - subtle per-tile variation so flat areas have texture,
+//!   - ore deposits (overlay_id) in distinct mineral colors,
+//!   - buildings in team colors,
+//!   - large, unblurred player markers drawn AFTER scaling.
 //!
-//! Rendering runs periodically (default 120s) and on demand via MCP tool.
+//! Terrain uses nearest-neighbour scaling (crisp tiles, no blur). Output size
+//! is configurable (env `MD_MAP_SIZE`, default 1200) because a ~500x500 map
+//! compressed to 400px loses all detail.
 
 use crate::client::Client;
 use crate::ext::{NativeExtension, ToolDesc};
 use crate::mcp::Json;
 use crate::png::encode_png;
 use crate::world::WorldState;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, AtomicU32, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const SCHEMA: &str = r#"{"type":"object","properties":{}}"#;
 const SCHEMA_INT: &str = r#"{"type":"object","properties":{"seconds":{"type":"integer"}},"required":["seconds"]}"#;
-
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
-}
+const SCHEMA_SIZE: &str = r#"{"type":"object","properties":{"size":{"type":"integer"}},"required":["size"]}"#;
 
 pub struct MapRenderer {
     interval: AtomicU64,
-    size: u32,
+    size: AtomicU32,
     out_dir: String,
     renders: AtomicU64,
 }
 
 impl MapRenderer {
     pub fn new() -> Self {
+        let size = std::env::var("MD_MAP_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(1200u32);
+        let out_dir = std::env::var("MD_MAP_OUT").unwrap_or_else(|_| "map_out".into());
+        let interval = std::env::var("MD_MAP_INTERVAL").ok().and_then(|v| v.parse().ok()).unwrap_or(120u64);
         Self {
-            interval: AtomicU64::new(120),
-            size: 400,
-            out_dir: "map_out".into(),
+            interval: AtomicU64::new(interval),
+            size: AtomicU32::new(size),
+            out_dir,
             renders: AtomicU64::new(0),
         }
     }
 
-    /// Distinct, stable color for a floor id. Uses a golden-ratio hash over
-    /// hue plus id-derived shade so adjacent floor ids look related but
-    /// distinguishable.
+    /// Realistic floor color by the server's block name (build 160 names use
+    /// hyphens, e.g. "sand-floor"). Unknown/modded floors get a stable earthy
+    /// tone rather than a neon hash.
     fn floor_color(fid: u16) -> (u8, u8, u8) {
-        if fid == 0 {
-            return (14, 16, 22); // air / void
-        }
-        // Known Mindustry build-160 floors (name -> approximate game color).
-        let (r, g, b) = match fid {
-            0 => (14, 16, 22),
-            1 => (58, 92, 54),    // grass
-            2 => (72, 108, 62),   // tall-grass
-            3 => (96, 84, 58),    // dirt
-            4 => (120, 104, 72),  // dirt-wall-ish
-            5 => (92, 96, 100),   // stone
-            6 => (112, 116, 122), // stone-wall
-            7 => (74, 74, 82),    // basalt
-            8 => (58, 58, 66),    // basalt-wall
-            9 => (150, 142, 108), // sand
-            10 => (168, 158, 120),// sand-wall
-            11 => (176, 184, 196),// ice
-            12 => (198, 210, 222),// ice-wall
-            13 => (40, 78, 96),   // deep-water
-            14 => (52, 110, 140), // water
-            15 => (62, 44, 40),   // magma
-            16 => (92, 48, 30),   // hot-rock
-            17 => (128, 60, 36),  // magmarock
-            18 => (44, 92, 58),   // moss
-            19 => (60, 110, 70),  // spore-moss
-            20 => (108, 92, 120), // crystal-floor
-            21 => (140, 120, 170),// crystal-stone
-            _ => {
-                // Deterministic pseudo-color for unknown / modded floors.
-                let h = (fid as f64 * 0.6180339887).fract();
-                let s = 0.28 + ((fid % 7) as f64) * 0.06;
-                let v = 0.34 + ((fid % 11) as f64) * 0.035;
-                hsv(h, s, v)
-            }
+        let name = crate::world::block_name(fid);
+        let n = name.to_ascii_lowercase();
+        let c = if n.contains("water") {
+            if n.contains("tainted") { (58, 92, 96) }
+            else if n.contains("deep") { (28, 72, 112) }
+            else if n.contains("sand") { (74, 132, 148) }
+            else { (46, 116, 162) }
+        } else if n.contains("molten-slag") || n.contains("magma") {
+            (214, 92, 40)
+        } else if n.contains("tar") {
+            (46, 42, 40)
+        } else if n.contains("darksand") {
+            (150, 122, 82)
+        } else if n.contains("sand") {
+            (214, 188, 126)
+        } else if n.contains("metal-floor") || n.contains("metal") {
+            // Slight brightness step by suffix number (metal-floor-2..5).
+            let bump = n.chars().filter(|c| c.is_ascii_digit()).last()
+                .and_then(|c| c.to_digit(10)).unwrap_or(0) as i32 * 4;
+            ((108 + bump) as u8, (114 + bump) as u8, (122 + bump) as u8)
+        } else if n.contains("core-zone") {
+            (72, 80, 96)
+        } else if n.contains("grass") {
+            (86, 140, 74)
+        } else if n.contains("moss") {
+            if n.contains("spore") { (118, 92, 138) } else { (74, 122, 84) }
+        } else if n.contains("snow") || n.contains("ice") {
+            (198, 214, 226)
+        } else if n.contains("salt") {
+            (222, 216, 198)
+        } else if n.contains("shale") {
+            (92, 96, 108)
+        } else if n.contains("stone") || n.contains("dacite") || n.contains("rhyolite") {
+            if n.contains("crater") { (110, 106, 102) } else { (138, 136, 132) }
+        } else if n.contains("dirt") || n.contains("mud") {
+            (120, 94, 66)
+        } else if n.contains("basalt") || n.contains("char") {
+            (66, 64, 70)
+        } else if n.contains("magmarock") || n.contains("hotrock") {
+            (132, 66, 44)
+        } else if n.contains("ferric") || n.contains("red-stone") {
+            (156, 96, 78)
+        } else if n.contains("beryllic") || n.contains("crystalline") {
+            (116, 132, 148)
+        } else if n.contains("regolith") {
+            (176, 158, 130)
+        } else if n.contains("space") || n == "air" || n == "empty" {
+            (16, 18, 24)
+        } else {
+            // Deterministic but subdued earthy color for unknown floors.
+            let h = (fid as f64 * 0.6180339887).fract();
+            hsv(h, 0.32, 0.42 + ((fid % 5) as f64) * 0.03)
         };
-        (r, g, b)
+        (c.0.clamp(0, 255) as u8, c.1.clamp(0, 255) as u8, c.2.clamp(0, 255) as u8)
     }
 
-    /// Ore/overlay mineral colors. Overlay ids in build 160 are typically
-    /// 1..=~12 (copper, lead, coal, titanium, thorium, etc.).
+    /// Distinct mineral color by ore block name.
     fn ore_color(oid: u16) -> Option<(u8, u8, u8)> {
-        if oid == 0 { return None; }
-        let c = match oid {
-            1 => (198, 120, 72),  // copper
-            2 => (150, 158, 168), // lead
-            3 => (96, 104, 112),  // coal / graphite
-            4 => (120, 196, 214), // metaglass / quartz
-            5 => (170, 182, 196), // titanium
-            6 => (214, 108, 152), // thorium
-            7 => (110, 118, 128), // scrap
-            8 => (200, 210, 224), // silicon
-            9 => (176, 148, 210), // phase
-            10 => (128, 214, 176),// surge
-            _ => {
-                let h = (oid as f64 * 0.37).fract();
-                hsv(h, 0.8, 0.92)
-            }
+        let name = crate::world::block_name(oid);
+        let n = name.to_ascii_lowercase();
+        if oid == 0 || n == "air" { return None; }
+        let c = if n.contains("copper") { (214, 132, 72) }
+        else if n.contains("lead") { (158, 166, 178) }
+        else if n.contains("coal") || n.contains("graphite") { (58, 62, 70) }
+        else if n.contains("titanium") { (132, 190, 214) }
+        else if n.contains("thorium") { (222, 112, 158) }
+        else if n.contains("scrap") { (128, 120, 106) }
+        else if n.contains("tungsten") { (214, 186, 92) }
+        else if n.contains("beryllium") { (110, 200, 178) }
+        else if n.contains("pebbles") || n.contains("tendrils") { (110, 128, 96) }
+        else {
+            let h = (oid as f64 * 0.37).fract();
+            hsv(h, 0.75, 0.85)
         };
         Some(c)
     }
 
     fn team_color(team: u8) -> (u8, u8, u8) {
         match team {
-            0 => (150, 150, 150), // neutral
-            1 => (72, 168, 232),  // sharded (blue)
-            2 => (222, 84, 84),   // crimson
-            3 => (232, 190, 70),  // yellow
-            4 => (140, 96, 210),  // purple
-            5 => (96, 200, 120),  // green
-            6 => (230, 130, 60),  // orange
+            0 => (150, 150, 150),
+            1 => (72, 168, 232),
+            2 => (222, 84, 84),
+            3 => (236, 194, 70),
+            4 => (150, 100, 214),
+            5 => (96, 200, 120),
+            6 => (230, 130, 60),
             _ => (180, 180, 180),
         }
     }
@@ -125,17 +143,13 @@ impl MapRenderer {
         if w.tiles.is_empty() || w.width == 0 || w.height == 0 {
             return Err("world not loaded".into());
         }
-        let size = self.size;
-        let ss = 2u32; // supersample for anti-aliasing / clarity
-        let big = size * ss;
+        let size = self.size.load(Ordering::Relaxed);
         let mw = w.width as usize;
         let mh = w.height as usize;
-        let mut buf = vec![0u8; (big * big * 3) as usize];
+        let mut out = vec![0u8; (size * size * 3) as usize];
 
-        // Pre-compute per-tile base color (floor + ore + building).
+        // Per-tile base color: floor + subtle texture variation + ore + building.
         let mut tile_rgb = vec![(0u8, 0u8, 0u8); w.tiles.len()];
-        // Building positions -> team color.
-        use std::collections::HashMap;
         let mut bmap: HashMap<usize, (u8, u8, u8)> = HashMap::new();
         for b in &w.buildings {
             let x = crate::world::unpack_x(b.pos) as usize;
@@ -145,60 +159,51 @@ impl MapRenderer {
             }
         }
         for (i, t) in w.tiles.iter().enumerate() {
-            let mut c = MapRenderer::floor_color(t.floor_id);
+            let (r, g, b) = MapRenderer::floor_color(t.floor_id);
+            // Subtle deterministic variation (±5) gives flat terrain texture.
+            let x = (i % mw) as i32;
+            let y = (i / mw) as i32;
+            let jitter = (((x * 7 + y * 13) % 11) - 5) as i32;
+            let mut c = (
+                (r as i32 + jitter).clamp(0, 255) as u8,
+                (g as i32 + jitter).clamp(0, 255) as u8,
+                (b as i32 + jitter).clamp(0, 255) as u8,
+            );
             if let Some(ore) = MapRenderer::ore_color(t.overlay_id) {
-                // Blend ore into floor so the deposit is visible but the
-                // terrain hue is still recognizable.
-                c = blend(c, ore, 55);
+                c = blend(c, ore, 62);
             }
             if let Some(tc) = bmap.get(&i) {
-                c = blend(c, *tc, 70);
+                c = blend(c, *tc, 75);
             }
             tile_rgb[i] = c;
         }
 
-        // Scale map -> big canvas preserving aspect ratio (letterbox).
-        let scale = (big as f32 / mw as f32).min(big as f32 / mh as f32);
+        // Nearest-neighbour scale (crisp tiles) preserving aspect ratio.
+        let scale = (size as f32 / mw as f32).min(size as f32 / mh as f32);
         let dw = ((mw as f32 * scale) as u32).max(1);
         let dh = ((mh as f32 * scale) as u32).max(1);
-        let ox = (big - dw) / 2;
-        let oy = (big - dh) / 2;
+        let ox = (size - dw) / 2;
+        let oy = (size - dh) / 2;
         for dy in 0..dh {
             let sy = ((dy as usize * mh) / dh as usize).min(mh - 1);
             for dx in 0..dw {
                 let sx = ((dx as usize * mw) / dw as usize).min(mw - 1);
                 let (r, g, b) = tile_rgb[sy * mw + sx];
-                let px = ((oy + dy) * big + ox + dx) as usize * 3;
-                buf[px] = r; buf[px + 1] = g; buf[px + 2] = b;
+                let p = (((oy + dy) * size + ox + dx) as usize) * 3;
+                out[p] = r; out[p + 1] = g; out[p + 2] = b;
             }
         }
 
-        // Players: bright markers with a dark outline. World coords are in
-        // pixels; divide by 8 (tilesize) to get tile coordinates.
-        for p in w.players.iter().chain(w.units.iter().filter(|_| false)) {
-            let tx = (p.x / 8.0) as f32;
-            let ty = (p.y / 8.0) as f32;
+        // Players: LARGE markers drawn AFTER scaling so they stay crisp.
+        // World coordinates are in 1/8-tile units.
+        let marker_r = ((size / 110).max(6)).min(28) as i32;
+        for p in w.players.iter() {
+            let tx = p.x / 8.0;
+            let ty = p.y / 8.0;
             let sx = ox as f32 + tx * scale;
             let sy = oy as f32 + ty * scale;
-            mark(&mut buf, big, sx as i32, sy as i32, (255, 80, 80), (255, 255, 255));
-        }
-
-        // Box-downscale big -> size with averaging.
-        let mut out = vec![0u8; (size * size * 3) as usize];
-        for y in 0..size as usize {
-            for x in 0..size as usize {
-                let mut r = 0u32; let mut g = 0u32; let mut b = 0u32;
-                for yy in 0..ss as usize {
-                    let row = ((y * ss as usize + yy) * big as usize) * 3;
-                    for xx in 0..ss as usize {
-                        let p = row + (x * ss as usize + xx) * 3;
-                        r += buf[p] as u32; g += buf[p + 1] as u32; b += buf[p + 2] as u32;
-                    }
-                }
-                let n = (ss * ss) as u32;
-                let q = (y * size as usize + x) * 3;
-                out[q] = (r / n) as u8; out[q + 1] = (g / n) as u8; out[q + 2] = (b / n) as u8;
-            }
+            let (tr, tg, tb) = MapRenderer::team_color(p.team);
+            player_marker(&mut out, size, sx as i32, sy as i32, marker_r, (tr, tg, tb));
         }
 
         let png = encode_png(size, size, &out);
@@ -209,22 +214,26 @@ impl MapRenderer {
         std::fs::write(&tmp, &png).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &latest).map_err(|e| e.to_string())?;
         let n = self.renders.fetch_add(1, Ordering::Relaxed) + 1;
-        let bytes = png.len();
+        let players: Vec<String> = w.players.iter().map(|p| {
+            format!(r#"{{"name":{},"team":{},"x":{},"y":{}}}"#,
+                crate::mcp::jstr(&p.name), p.team,
+                (p.x / 8.0) as i32, (p.y / 8.0) as i32)
+        }).collect();
         Ok(format!(
-            r#"{{"ok":true,"path":{},"map":"{}x{}","output":"{}x{}","bytes":{},"renders":{},"ore_tiles":{},"buildings":{},"players":{}}}"#,
+            r#"{{"ok":true,"path":{},"map":"{}x{}","output":"{}x{}","bytes":{},"renders":{},"ore_tiles":{},"buildings":{},"players":{},"player_list":[{}]}}"#,
             crate::mcp::jstr(&latest), w.width, w.height, size, size,
-            bytes, n,
-            w.tiles.iter().filter(|t| t.overlay_id > 0).count(),
-            w.buildings.len(), w.players.len()
+            png.len(), n,
+            w.tiles.iter().filter(|t| t.overlay_id > 0 && crate::world::block_name(t.overlay_id).to_ascii_lowercase().contains("ore")).count(),
+            w.buildings.len(), w.players.len(), players.join(",")
         ))
     }
 }
 
-fn blend(a: (u8, u8, u8), b: (u8, u8, u8), pct: u32) -> (u8, u8, u8) {
+fn blend(a: (u8, u8, u8), b: (u8, u8, u8), pct: i32) -> (u8, u8, u8) {
     (
-        ((a.0 as u32 * (100 - pct) + b.0 as u32 * pct) / 100) as u8,
-        ((a.1 as u32 * (100 - pct) + b.1 as u32 * pct) / 100) as u8,
-        ((a.2 as u32 * (100 - pct) + b.2 as u32 * pct) / 100) as u8,
+        ((a.0 as i32 * (100 - pct) + b.0 as i32 * pct) / 100).clamp(0, 255) as u8,
+        ((a.1 as i32 * (100 - pct) + b.1 as i32 * pct) / 100).clamp(0, 255) as u8,
+        ((a.2 as i32 * (100 - pct) + b.2 as i32 * pct) / 100).clamp(0, 255) as u8,
     )
 }
 
@@ -234,23 +243,41 @@ fn hsv(h: f64, s: f64, v: f64) -> (u8, u8, u8) {
     let p = v * (1.0 - s);
     let q = v * (1.0 - f * s);
     let t = v * (1.0 - (1.0 - f) * s);
-    let (r, g, b) = match i % 6 {
+    let (r, g, b) = match i.rem_euclid(6) {
         0 => (v, t, p), 1 => (q, v, p), 2 => (p, v, t),
         3 => (p, q, v), 4 => (t, p, v), _ => (v, p, q),
     };
     ((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
 }
 
-/// Draw a small 3x3-ish marker with a dark outline and bright core.
-fn mark(buf: &mut [u8], big: u32, cx: i32, cy: i32, core: (u8, u8, u8), outline: (u8, u8, u8)) {
-    for dy in -2..=2 {
-        for dx in -2..=2 {
+/// Draw a large crisp player marker: dark outline ring + team-colored body +
+/// white core, so it is unmistakable even on a big map.
+fn player_marker(buf: &mut [u8], size: u32, cx: i32, cy: i32, r: i32, team: (u8, u8, u8)) {
+    let r2 = r * r;
+    let inner = (r / 2) * (r / 2);
+    for dy in -r..=r {
+        for dx in -r..=r {
             let x = cx + dx; let y = cy + dy;
-            if x < 0 || y < 0 || x >= big as i32 || y >= big as i32 { continue; }
-            let p = (y as usize * big as usize + x as usize) * 3;
-            let dist = dx * dx + dy * dy;
-            let c = if dist <= 1 { core } else if dist <= 4 { outline } else { continue };
+            if x < 0 || y < 0 || x >= size as i32 || y >= size as i32 { continue; }
+            let d2 = dx * dx + dy * dy;
+            let c = if d2 <= inner {
+                (255, 255, 255)                  // bright core
+            } else if d2 <= r2 {
+                if d2 >= (r - 2) * (r - 2) { (12, 12, 16) } // dark outline
+                else { team }                     // team color
+            } else { continue };
+            let p = (y as usize * size as usize + x as usize) * 3;
             buf[p] = c.0; buf[p + 1] = c.1; buf[p + 2] = c.2;
+        }
+    }
+    // Crosshair arms for extra visibility.
+    let arm = r + r / 2;
+    for k in -arm..=arm {
+        for (px, py) in [(cx + k, cy), (cx, cy + k)] {
+            if px >= 0 && py >= 0 && px < size as i32 && py < size as i32 {
+                let p = (py as usize * size as usize + px as usize) * 3;
+                buf[p] = 255; buf[p + 1] = 60; buf[p + 2] = 60;
+            }
         }
     }
 }
@@ -260,8 +287,9 @@ impl NativeExtension for MapRenderer {
 
     fn tools(&self) -> Vec<ToolDesc> {
         vec![
-            ToolDesc::new("map_render_now", "Render the map now to a 400x400 PNG (floors, ores, buildings, players).", SCHEMA),
+            ToolDesc::new("map_render_now", "Render a crisp HD map PNG (terrain, ores, buildings, players).", SCHEMA),
             ToolDesc::new("map_set_interval", "Change the auto-render interval in seconds (min 10).", SCHEMA_INT),
+            ToolDesc::new("map_set_size", "Change output image size in pixels (e.g. 1200).", SCHEMA_SIZE),
         ]
     }
 
@@ -279,6 +307,12 @@ impl NativeExtension for MapRenderer {
                 let sec = sec.max(10);
                 self.interval.store(sec, Ordering::Relaxed);
                 format!(r#"{{"ok":true,"interval_seconds":{}}}"#, sec)
+            }
+            "map_set_size" => {
+                let sz = args.get("size").and_then(|v| v.as_f64()).unwrap_or(1200.0) as u32;
+                let sz = sz.clamp(200, 4096);
+                self.size.store(sz, Ordering::Relaxed);
+                format!(r#"{{"ok":true,"size":{}}}"#, sz)
             }
             _ => r#"{"ok":false,"error":"unknown"}"#.into(),
         }
