@@ -158,6 +158,9 @@ pub struct Client {
     boosting: Arc<AtomicBool>,
     kick_reason: Arc<Mutex<Option<String>>>,
     latency_ms: Arc<Mutex<Option<i64>>>,
+    /// Server map rules JSON + tags parsed from the world stream.
+    rules_json: Arc<Mutex<String>>,
+    map_tags: Arc<Mutex<Vec<(String, String)>>>,
     world_loaded: Arc<AtomicBool>,
     snapshot_id: Arc<AtomicI32>,
     tcp: Arc<Mutex<Option<TcpStream>>>,
@@ -185,6 +188,8 @@ impl Client {
             boosting: Arc::new(AtomicBool::new(false)),
             kick_reason: Arc::new(Mutex::new(None)),
             latency_ms: Arc::new(Mutex::new(None)),
+            rules_json: Arc::new(Mutex::new(String::new())),
+            map_tags: Arc::new(Mutex::new(Vec::new())),
             world_loaded: Arc::new(AtomicBool::new(false)),
             snapshot_id: Arc::new(AtomicI32::new(0)),
             tcp: Arc::new(Mutex::new(None)),
@@ -204,6 +209,9 @@ impl Client {
     pub fn host(&self) -> String { self.config.lock().unwrap().host.clone() }
     pub fn port(&self) -> u16 { self.config.lock().unwrap().port }
     pub fn name(&self) -> String { self.config.lock().unwrap().name.clone() }
+    pub fn rules_json(&self) -> String { self.rules_json.lock().unwrap().clone() }
+    pub fn map_tags(&self) -> Vec<(String, String)> { self.map_tags.lock().unwrap().clone() }
+    pub fn latency(&self) -> Option<i64> { *self.latency_ms.lock().unwrap() }
 
     pub fn status(&self) -> String {
         let pos = *self.position.lock().unwrap();
@@ -358,6 +366,7 @@ impl Client {
             position: self.position.clone(), pointer: self.pointer.clone(),
             shooting: self.shooting.clone(), boosting: self.boosting.clone(),
             kick_reason: self.kick_reason.clone(), latency_ms: self.latency_ms.clone(),
+            rules_json: self.rules_json.clone(), map_tags: self.map_tags.clone(),
             world_loaded: self.world_loaded.clone(),
             snapshot_id: self.snapshot_id.clone(),
             tcp: self.tcp.clone(), udp: self.udp.clone(),
@@ -580,6 +589,8 @@ impl Client {
                         {
                             let mut world = s.world.lock().unwrap();
                             *world = ws.state;
+                            *s.rules_json.lock().unwrap() = ws.rules_json;
+                            *s.map_tags.lock().unwrap() = ws.tags;
                         }
                         s.world_loaded.store(true, Ordering::Relaxed);
                         s.emit("world_loaded", format!(
@@ -976,6 +987,9 @@ struct ClientArcs {
     boosting: Arc<AtomicBool>,
     kick_reason: Arc<Mutex<Option<String>>>,
     latency_ms: Arc<Mutex<Option<i64>>>,
+    /// Server map rules JSON + tags parsed from the world stream.
+    rules_json: Arc<Mutex<String>>,
+    map_tags: Arc<Mutex<Vec<(String, String)>>>,
     world_loaded: Arc<AtomicBool>,
     snapshot_id: Arc<AtomicI32>,
     tcp: Arc<Mutex<Option<TcpStream>>>,

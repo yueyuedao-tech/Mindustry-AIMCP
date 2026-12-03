@@ -593,6 +593,8 @@ impl<'a> ChunkCursor<'a> {
 pub struct WorldStream {
     pub state: WorldState,
     pub rules_json: String,
+    /// Map metadata tags (name, description, author, etc.).
+    pub tags: Vec<(String, String)>,
 }
 
 /// Parse a decompressed world stream.
@@ -626,9 +628,11 @@ pub fn parse_world_stream(raw: &[u8]) -> Result<WorldStream, CodecError> {
 
     // map tags: s count + (utf key, utf value)*
     let tag_count = r.s()? as i32;
+    let mut tags = Vec::new();
     for _ in 0..tag_count.max(0).min(1000) {
-        let _key = r.utf()?;
-        let _value = r.utf()?;
+        let key = r.utf()?;
+        let value = r.utf()?;
+        tags.push((key, value));
     }
     // wave i32, wavetime f32, tick f64, rand seeds, player id
     let wave = r.i()?;
@@ -670,7 +674,7 @@ pub fn parse_world_stream(raw: &[u8]) -> Result<WorldStream, CodecError> {
         Ok(())
     })();
 
-    Ok(WorldStream { state, rules_json })
+    Ok(WorldStream { state, rules_json, tags })
 }
 
 fn parse_patches(data: &[u8]) -> Result<String, CodecError> {

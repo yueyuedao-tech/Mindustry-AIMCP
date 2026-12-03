@@ -33,6 +33,19 @@
 
 实测（new.xem8k5.top:6567，500×500 地图）：6000×6000、约 2.4 MB、655 种颜色、2040 矿点、14471 建筑（独立方块可辨）、玩家十字准星标记可辨。
 
+## 内置原生扩展：server_info
+
+`src/server_info.rs`，默认启用，注册两个 MCP 工具：
+
+| 工具 | 说明 |
+|---|---|
+| `server_info` | 服务器综合信息：在线人数、ping（自动测量）、服务器名/简介/作者、地图宽高、游戏模式（survival/pvp/sandbox/attack/editor）、波次、地图标签、规则摘要、IP 归属地 |
+| `ip_lookup` | 查询任意 IP/域名的归属地（国家/省/市/ISP/ASN/经纬度/时区） |
+
+数据来自：世界流的 rules JSON 与地图 tags（在 `Client` 中保存，`world.rs` 的 `WorldStream` 新增 `tags` 字段）；ping 通过 `PingCallPacket` 实测；IP 归属地通过纯 Rust HTTP 请求 `ip-api.com`（零依赖，UTF-8 中文正确）。
+
+实测（monthzifang.top:6567）：服务器名「中转 yzf」、IP 123.55.0.168（中国河南郑州 / Chinanet / AS4134）、ping 16 ms、地图 400×100、模式 survival、波次 18166、在线 1 人。
+
 ## 如何写自己的原生扩展
 
 1. 新建 `src/my_ext.rs`，实现 `crate::ext::NativeExtension`：

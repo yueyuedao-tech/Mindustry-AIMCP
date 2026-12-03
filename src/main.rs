@@ -20,6 +20,7 @@ mod plugin;
 mod ext;
 mod png;
 mod map_render;
+mod server_info;
 
 use client::{Client, Config};
 use std::env;
@@ -235,6 +236,7 @@ fn main() {
         // reads world state in-process (no Python, no NDJSON round-trip).
         let mut native = ext::NativeHost::new(client.clone());
         native.register(Arc::new(map_render::MapRenderer::new()));
+        native.register(Arc::new(server_info::ServerInfo::new()));
         let native = Arc::new(native);
         native.start_timer();
 
