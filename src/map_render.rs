@@ -27,19 +27,25 @@ const SCHEMA_SIZE: &str = r#"{"type":"object","properties":{"size":{"type":"inte
 
 pub struct MapRenderer {
     interval: AtomicU64,
+    /// Explicit output side length in pixels; 0 = auto (pixels-per-tile).
     size: AtomicU32,
+    /// Auto mode: pixels allocated to each map tile (crisp square blocks).
+    ppt: AtomicU32,
     out_dir: String,
     renders: AtomicU64,
 }
 
 impl MapRenderer {
     pub fn new() -> Self {
-        let size = std::env::var("MD_MAP_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(1200u32);
+        // MD_MAP_SIZE (explicit) overrides MD_MAP_PPT (auto, default 6 px/tile).
+        let size = std::env::var("MD_MAP_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(0u32);
+        let ppt = std::env::var("MD_MAP_PPT").ok().and_then(|v| v.parse().ok()).unwrap_or(6u32);
         let out_dir = std::env::var("MD_MAP_OUT").unwrap_or_else(|_| "map_out".into());
         let interval = std::env::var("MD_MAP_INTERVAL").ok().and_then(|v| v.parse().ok()).unwrap_or(120u64);
         Self {
             interval: AtomicU64::new(interval),
             size: AtomicU32::new(size),
+            ppt: AtomicU32::new(ppt.max(1)),
             out_dir,
             renders: AtomicU64::new(0),
         }
@@ -143,9 +149,17 @@ impl MapRenderer {
         if w.tiles.is_empty() || w.width == 0 || w.height == 0 {
             return Err("world not loaded".into());
         }
-        let size = self.size.load(Ordering::Relaxed);
         let mw = w.width as usize;
         let mh = w.height as usize;
+        // Auto size = longest map side * pixels-per-tile (each tile stays a
+        // crisp square block). Explicit MD_MAP_SIZE / map_set_size overrides.
+        let explicit = self.size.load(Ordering::Relaxed);
+        let ppt = self.ppt.load(Ordering::Relaxed).max(1);
+        let size = if explicit > 0 {
+            explicit.clamp(256, 8192)
+        } else {
+            ((mw.max(mh) as u32) * ppt).clamp(512, 8192)
+        };
         let mut out = vec![0u8; (size * size * 3) as usize];
 
         // Per-tile base color: floor + subtle texture variation + ore + building.
@@ -289,7 +303,8 @@ impl NativeExtension for MapRenderer {
         vec![
             ToolDesc::new("map_render_now", "Render a crisp HD map PNG (terrain, ores, buildings, players).", SCHEMA),
             ToolDesc::new("map_set_interval", "Change the auto-render interval in seconds (min 10).", SCHEMA_INT),
-            ToolDesc::new("map_set_size", "Change output image size in pixels (e.g. 1200).", SCHEMA_SIZE),
+            ToolDesc::new("map_set_size", "Set explicit output side in pixels (256-8192); 0 = auto pixels-per-tile.", SCHEMA_SIZE),
+            ToolDesc::new("map_set_ppt", "Set auto-mode pixels per tile (default 6; 500x500 map -> 3000x3000).", SCHEMA_SIZE),
         ]
     }
 
@@ -309,10 +324,18 @@ impl NativeExtension for MapRenderer {
                 format!(r#"{{"ok":true,"interval_seconds":{}}}"#, sec)
             }
             "map_set_size" => {
-                let sz = args.get("size").and_then(|v| v.as_f64()).unwrap_or(1200.0) as u32;
-                let sz = sz.clamp(200, 4096);
+                let sz = args.get("size").and_then(|v| v.as_f64()).unwrap_or(0.0) as u32;
+                let sz = if sz == 0 { 0 } else { sz.clamp(256, 8192) };
                 self.size.store(sz, Ordering::Relaxed);
-                format!(r#"{{"ok":true,"size":{}}}"#, sz)
+                format!(r#"{{"ok":true,"size":{},"auto":{}}}"#, sz, sz == 0)
+            }
+            "map_set_ppt" => {
+                let ppt = args.get("size").or_else(|| args.get("ppt"))
+                    .and_then(|v| v.as_f64()).unwrap_or(6.0) as u32;
+                let ppt = ppt.clamp(1, 32);
+                self.ppt.store(ppt, Ordering::Relaxed);
+                self.size.store(0, Ordering::Relaxed); // switch back to auto
+                format!(r#"{{"ok":true,"pixels_per_tile":{}}}"#, ppt)
             }
             _ => r#"{"ok":false,"error":"unknown"}"#.into(),
         }
